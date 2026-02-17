@@ -408,8 +408,12 @@ generated: "{YYYY-MM-DD}"
 language: {detected language, e.g. typescript, python, rust — or "multi" if multi-language}
 type: {$LIB_TYPE from Phase 2.5, e.g. framework, api-client, utility}
 tags: [{3-8 relevant tags, e.g. payments, api, webhooks, sdk}]
+triggers: [{5-15 natural-language phrases developers actually type, e.g. "how to accept payments", "stripe webhook setup", "create subscription"}]
+compatibility: {e.g. "Node.js >= 18, TypeScript >= 5.0"}
 ---
 ```
+
+**Agent optimization rule:** The `triggers` field is critical. These should be **phrases developers actually type** when asking for help, not keywords. Think: what would someone say to Claude that should activate this skill?
 
 ### 6.2 Type-Aware Section Emphasis
 
@@ -430,8 +434,28 @@ Based on `$LIB_TYPE`, adjust which sections get the most depth and detail:
 
 ### 6.3 Required Structure
 
+**CRITICAL: Agent-Optimized Format.** The generated SKILL.md is consumed by LLM agents, not humans browsing docs. This means:
+- **Front-load the most important info** — agents may truncate after ~500 tokens. Put quick reference EARLY.
+- **Structured data > prose** — tables, bullet lists, and code blocks are parsed more reliably than paragraphs.
+- **Decision-ready content** — include "when to use X vs Y" and "when NOT to use" guidance.
+- **Copy-paste ready code** — every example must work if pasted into a file. All imports, all config.
+- **Anti-patterns are as valuable as patterns** — agents need to know what NOT to generate.
+
 ```markdown
 # {Technology Name} Skill
+
+## TL;DR — Copy-Paste Quick Start
+
+{The absolute fastest path to a working setup. 1 install command + 1 minimal working example.
+This section exists because agents often need "just give me something that works" first.}
+
+```{language}
+# Install
+{package manager install command}
+
+# Minimal working example (copy-paste ready):
+{5-15 line complete example with imports that actually runs}
+```
 
 ## When to Use This Skill
 
@@ -439,6 +463,11 @@ Use this skill when the user needs to:
 - {5-10 specific trigger scenarios as bullet points}
 - {Include VERBS that an agent would match: "create", "configure", "debug", "migrate", "deploy", etc.}
 - {Include NOUNS specific to this technology: "webhook", "middleware", "schema", "route", etc.}
+
+**When NOT to use this:**
+- {2-4 scenarios where this is the wrong tool, and what to use instead}
+- {e.g., "For simple key-value storage, use Redis instead of a full ORM"}
+- {e.g., "For static sites without API routes, use plain HTML/CSS instead of a framework"}
 
 ## Overview
 
@@ -467,6 +496,23 @@ Use this skill when the user needs to:
 {For utility: function → signature → description table}
 {For platform: service → key method → description table}
 {For testing: assertion → syntax → description table}
+
+## Decision Tree
+
+{A structured decision guide for common "which approach should I use?" questions.
+Format as nested bullets or a simple flowchart using text.}
+
+- **Need X?**
+  - If {condition A} → use `methodA()`
+  - If {condition B} → use `methodB()`
+  - If unsure → default to `methodA()` (simpler, covers 80% of cases)
+
+{Example for Stripe:}
+{- **Accepting a payment?**}
+{  - One-time payment → `paymentIntents.create()`}
+{  - Recurring/subscription → `subscriptions.create()`}
+{  - Hosted checkout page → `checkout.sessions.create()`}
+{  - If unsure → use Checkout (simplest, handles edge cases)}
 
 ## Installation & Setup
 
@@ -521,6 +567,25 @@ import { ... } from '...';
 // ...
 ```
 
+## Anti-Patterns — Do NOT Do This
+
+{3-5 common mistakes with explanations. This section prevents agents from generating bad code.}
+
+### ❌ {Anti-pattern 1 name}
+```{language}
+// BAD — {why this is wrong}
+{bad code example}
+```
+
+### ✅ Instead, do this:
+```{language}
+// GOOD — {why this is correct}
+{correct code example}
+```
+
+### ❌ {Anti-pattern 2 name}
+{...repeat...}
+
 ## Error Handling
 
 {Common errors, what causes them, how to fix them. MUST be a table.}
@@ -551,6 +616,16 @@ import { ... } from '...';
 // Complete test example with imports, setup, assertion
 ```
 
+## Version-Specific Gotchas
+
+{Only include if version-specific issues were found. This is HIGH VALUE for agents
+because version mismatches are a top source of bugs in generated code.}
+
+| Version | Gotcha | Details |
+|---------|--------|---------|
+| {>= X.Y} | {what changed} | {what to do about it} |
+| {< X.Y} | {old behavior} | {migration path} |
+
 ## Deprecated / Avoid
 
 {Only include if deprecated patterns were found. Table format:}
@@ -558,9 +633,6 @@ import { ... } from '...';
 | Deprecated API | Replacement | Since Version |
 |----------------|-------------|---------------|
 | {old way} | {new way — with example} | {version} |
-
-**Common mistakes to avoid:**
-- {Mistake 1} — {why it's wrong and what to do instead}
 
 ## Migration Notes
 
@@ -581,24 +653,29 @@ import { ... } from '...';
 
 {Only include if other installed skills are relevant. Check with Glob: ~/.claude/skills/*/SKILL.md}
 
-- `{skill-name}` — {how it relates}
+- `{skill-name}` — {how it relates, and when to use them together}
 ```
 
 ### 6.4 Section Rules by Depth
 
 | Section | `--quick` | default | `--deep` |
 |---------|-----------|---------|----------|
+| TL;DR Quick Start | include (essential) | include | include |
 | When to Use | 3-5 bullets | 5-10 bullets | 5-10 bullets |
+| When NOT to Use | omit | 2-3 bullets | 3-5 bullets |
 | Overview | 1-2 sentences | 2-3 sentences | 3-5 sentences |
 | Prerequisites | omit | include if relevant | always include |
 | Quick Reference | include (1 table) | include (1-2 tables) | include (full tables) |
+| Decision Tree | omit | include (1 tree) | include (2-3 trees) |
 | Installation & Setup | basic install | install + config | install + config + deploy |
 | Core Concepts | 3-5 bullets | full section | full + advanced |
 | API Reference | top 5-10 APIs | core APIs | full API surface |
 | Common Patterns | 2-3 patterns | 3-5 patterns | 5-10 patterns |
+| Anti-Patterns | omit | 2-3 anti-patterns | 3-5 anti-patterns |
 | Error Handling | top 3-5 errors | full table | full + edge cases |
 | TypeScript Integration | omit | include if TS | full section |
 | Testing | omit | include if found | full section |
+| Version-Specific Gotchas | omit | include if found | full table |
 | Deprecated / Avoid | omit | include if found | full table |
 | Migration Notes | omit | latest version only | all recent majors |
 | Important Rules | 3-5 rules | 5-10 rules | 10+ rules |
@@ -640,6 +717,12 @@ import { ... } from '...';
 ## Phase 7: Self-Critique & Quality Gate
 
 MANDATORY: You MUST read the file back with the Read tool. This is NOT optional — do NOT skip to the report. If ANY quality gate fails, you MUST fix the issue and re-read before reporting. A bad skill file is worse than no skill file, because it teaches an agent wrong patterns.
+
+**Runtime quality scoring (v2):** If the scraper is available, run the quality scorer for an automated check:
+```
+Bash: python -m scraper score ~/.claude/skills/{slug}/SKILL.md --mode {mode}
+```
+This gives you an objective quality score. If it reports FAILED, fix the issues it identifies before proceeding.
 
 ### 7.1 Quality Rubric (score each 0-10)
 

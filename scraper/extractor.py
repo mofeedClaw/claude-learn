@@ -1,4 +1,8 @@
-"""Content extraction from HTML — strips boilerplate, extracts documentation."""
+"""Content extraction from HTML — strips boilerplate, extracts documentation.
+
+v2: Enhanced extraction with MDX/JSX support, structured data extraction,
+    function signature parsing, and import statement detection.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +10,17 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import ClassVar
+
+
+@dataclass
+class CodeExample:
+    """A structured code example extracted from documentation."""
+
+    code: str
+    language: str = ""
+    imports: list[str] = field(default_factory=list)
+    function_signatures: list[str] = field(default_factory=list)
+    is_complete: bool = False  # has imports + main logic
 
 
 @dataclass
@@ -19,6 +34,11 @@ class ExtractedContent:
     links: list[str] = field(default_factory=list)
     tables: list[str] = field(default_factory=list)
     word_count: int = 0
+    # v2 additions
+    structured_code: list[CodeExample] = field(default_factory=list)
+    api_signatures: list[str] = field(default_factory=list)
+    deprecation_notices: list[str] = field(default_factory=list)
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 class _TagStripper(HTMLParser):
@@ -36,8 +56,9 @@ class _TagStripper(HTMLParser):
         "svg",
         "iframe",
         "form",
+        "template",  # v2: skip HTML templates (often framework boilerplate)
     }
-    # Tags whose classes suggest navigation
+    # Tags whose classes suggest navigation — expanded for modern doc sites
     SKIP_CLASSES: ClassVar[set[str]] = {
         "nav",
         "navbar",
@@ -51,6 +72,30 @@ class _TagStripper(HTMLParser):
         "banner",
         "ad",
         "advertisement",
+        # v2: additional patterns from modern doc frameworks (Docusaurus, Nextra, etc.)
+        "theme-doc-sidebar",
+        "table-of-contents",
+        "toc",
+        "edit-this-page",
+        "docs-prevnext",
+        "feedback",
+        "newsletter",
+        "social",
+        "share",
+        "related-posts",
+        "announcement",
+        "docusaurus-mt-lg",  # Docusaurus footer content
+    }
+    # v2: classes that indicate high-value content (boost these sections)
+    CONTENT_CLASSES: ClassVar[set[str]] = {
+        "markdown",
+        "prose",
+        "content",
+        "article",
+        "documentation",
+        "api-content",
+        "theme-doc-markdown",
+        "mdx-content",
     }
     BLOCK_TAGS: ClassVar[set[str]] = {
         "p",
@@ -77,11 +122,13 @@ class _TagStripper(HTMLParser):
         self.output: list[str] = []
         self.headings: list[str] = []
         self.code_blocks: list[str] = []
+        self.structured_code: list[CodeExample] = []
         self.links: list[str] = []
         self._skip_depth = 0
         self._skip_stack: list[str] = []  # tracks which tags triggered skipping
         self._in_code = False
         self._code_buffer: list[str] = []
+        self._code_lang = ""
         self._current_tag = ""
         self._heading_buffer: list[str] = []
         self._in_heading = False
@@ -89,9 +136,16 @@ class _TagStripper(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_dict = dict(attrs)
         classes = (attr_dict.get("class") or "").lower().split()
+        # v2: also check data-* and role attributes for boilerplate detection
+        role = (attr_dict.get("role") or "").lower()
 
-        # Skip navigation/boilerplate elements (by tag name or CSS class)
-        if tag in self.SKIP_TAGS or any(c in self.SKIP_CLASSES for c in classes):
+        # Skip navigation/boilerplate elements (by tag name, CSS class, or ARIA role)
+        is_boilerplate = (
+            tag in self.SKIP_TAGS
+            or any(c in self.SKIP_CLASSES for c in classes)
+            or role in ("navigation", "banner", "contentinfo", "complementary")
+        )
+        if is_boilerplate:
             self._skip_depth += 1
             self._skip_stack.append(tag)
             return
@@ -101,10 +155,15 @@ class _TagStripper(HTMLParser):
 
         self._current_tag = tag
 
-        # Track code blocks
+        # Track code blocks — v2: capture language from class
         if tag in ("pre", "code"):
             self._in_code = True
             self._code_buffer = []
+            # Detect language from class like "language-typescript" or "hljs language-js"
+            for cls in classes:
+                if cls.startswith("language-") or cls.startswith("lang-"):
+                    self._code_lang = cls.split("-", 1)[1]
+                    break
 
         # Track headings
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
@@ -136,6 +195,9 @@ class _TagStripper(HTMLParser):
             code = "".join(self._code_buffer).strip()
             if code and len(code) > 20:  # skip tiny inline code
                 self.code_blocks.append(code)
+                # v2: extract structured code info
+                self.structured_code.append(_parse_code_example(code, self._code_lang))
+            self._code_lang = ""
 
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6") and self._in_heading:
             self._in_heading = False
@@ -167,6 +229,94 @@ class _TagStripper(HTMLParser):
         return "\n".join(lines).strip()
 
 
+def _parse_code_example(code: str, language: str = "") -> CodeExample:
+    """Parse a code block into structured components."""
+    imports: list[str] = []
+    signatures: list[str] = []
+
+    # Detect imports (JS/TS, Python, Go, Rust)
+    import_patterns = [
+        re.compile(r"^(?:import|from)\s+.+", re.MULTILINE),  # JS/TS/Python
+        re.compile(r'^const\s+\w+\s*=\s*require\(["\'].+["\']\)', re.MULTILINE),  # CJS
+        re.compile(r"^use\s+\w+", re.MULTILINE),  # Rust
+    ]
+    for pat in import_patterns:
+        imports.extend(pat.findall(code))
+
+    # Detect function signatures
+    sig_patterns = [
+        re.compile(r"(?:export\s+)?(?:async\s+)?function\s+\w+\s*\([^)]*\)(?:\s*:\s*\w+)?"),  # JS/TS
+        re.compile(r"(?:const|let)\s+\w+\s*=\s*(?:async\s+)?\([^)]*\)\s*(?::\s*\w+)?\s*=>"),  # Arrow
+        re.compile(r"def\s+\w+\s*\([^)]*\)(?:\s*->\s*\w+)?"),  # Python
+        re.compile(r"fn\s+\w+\s*(?:<[^>]+>)?\s*\([^)]*\)(?:\s*->\s*\w+)?"),  # Rust
+        re.compile(r"func\s+\w+\s*\([^)]*\)(?:\s*\w+)?"),  # Go
+    ]
+    for pat in sig_patterns:
+        signatures.extend(pat.findall(code))
+
+    is_complete = bool(imports) and len(code.split("\n")) >= 3
+
+    return CodeExample(
+        code=code,
+        language=language,
+        imports=imports,
+        function_signatures=signatures,
+        is_complete=is_complete,
+    )
+
+
+def strip_mdx_jsx(text: str) -> str:
+    """Strip MDX/JSX components from documentation text.
+
+    Handles: import statements, JSX self-closing tags, JSX wrapper components,
+    MDX component syntax like <Callout>, <Tab>, <Steps>, etc.
+    """
+    # Remove MDX import lines
+    text = re.sub(r"^import\s+.*?$", "", text, flags=re.MULTILINE)
+    # Remove JSX self-closing tags like <Component prop="val" />
+    text = re.sub(r"<[A-Z]\w+(?:\s+[^>]*)?\s*/>", "", text)
+    # Remove JSX wrapper open/close tags but keep content
+    text = re.sub(r"</?[A-Z]\w+(?:\s+[^>]*)?>", "", text)
+    # Remove {/* JSX comments */}
+    text = re.sub(r"\{/\*.*?\*/\}", "", text, flags=re.DOTALL)
+    # Remove export default/named exports wrapping content
+    text = re.sub(r"^export\s+(?:default\s+)?(?:function|const)\s+\w+.*?{", "", text, flags=re.MULTILINE)
+    return text
+
+
+def _extract_deprecations(text: str) -> list[str]:
+    """Extract deprecation notices from documentation text."""
+    deprecations = []
+    patterns = [
+        re.compile(r"(?:deprecated|⚠️|warning)[:\s]+(.{20,200})", re.IGNORECASE),
+        re.compile(r"(?:removed|breaking)[:\s]+(.{20,200})", re.IGNORECASE),
+        re.compile(r"(?:do not use|avoid|legacy)[:\s]+(.{20,200})", re.IGNORECASE),
+    ]
+    for pat in patterns:
+        for match in pat.finditer(text):
+            notice = match.group(0).strip()
+            if notice not in deprecations:
+                deprecations.append(notice)
+    return deprecations[:20]  # cap
+
+
+def _extract_api_signatures(text: str) -> list[str]:
+    """Extract API method/function signatures from documentation text."""
+    signatures = []
+    patterns = [
+        # method(param, param) patterns in docs
+        re.compile(r"`(\w+(?:\.\w+)*\([^)]*\))`"),
+        # TypeScript-style signatures
+        re.compile(r"`(\w+(?:<[^>]+>)?\([^)]*\)(?:\s*:\s*\w+(?:<[^>]+>)?)?)`"),
+    ]
+    for pat in patterns:
+        for match in pat.finditer(text):
+            sig = match.group(1)
+            if sig not in signatures and len(sig) > 5:
+                signatures.append(sig)
+    return signatures[:50]
+
+
 def extract_content(html: str, base_url: str = "") -> ExtractedContent:
     """Extract structured content from HTML.
 
@@ -184,6 +334,9 @@ def extract_content(html: str, base_url: str = "") -> ExtractedContent:
 
     text = stripper.get_text()
 
+    # v2: Strip MDX/JSX artifacts from text
+    text = strip_mdx_jsx(text)
+
     # Resolve relative links
     if base_url:
         from urllib.parse import urljoin
@@ -195,6 +348,10 @@ def extract_content(html: str, base_url: str = "") -> ExtractedContent:
     # Extract tables from HTML (simple regex approach)
     tables = _extract_tables(html)
 
+    # v2: Extract structured data
+    deprecations = _extract_deprecations(text)
+    api_signatures = _extract_api_signatures(text)
+
     return ExtractedContent(
         title=stripper.headings[0] if stripper.headings else "",
         text=text,
@@ -203,6 +360,9 @@ def extract_content(html: str, base_url: str = "") -> ExtractedContent:
         links=links,
         tables=tables,
         word_count=len(text.split()),
+        structured_code=stripper.structured_code,
+        api_signatures=api_signatures,
+        deprecation_notices=deprecations,
     )
 
 

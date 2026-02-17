@@ -30,7 +30,7 @@ from .discovery import (
     parse_robots_txt,
     parse_sitemap_urls,
 )
-from .extractor import content_similarity, extract_content
+from .extractor import CodeExample, content_similarity, extract_content
 from .fetcher import Fetcher
 from .queue import URLQueue
 
@@ -191,6 +191,18 @@ async def _fetch_and_extract(
                     "word_count": extracted.word_count,
                     "from_cache": result.from_cache,
                     "fetch_time_ms": result.fetch_time_ms,
+                    # v2: structured extraction
+                    "api_signatures": extracted.api_signatures[:30],
+                    "deprecation_notices": extracted.deprecation_notices[:10],
+                    "structured_code": [
+                        {
+                            "language": sc.language,
+                            "imports": sc.imports,
+                            "function_signatures": sc.function_signatures,
+                            "is_complete": sc.is_complete,
+                        }
+                        for sc in extracted.structured_code[:20]
+                    ],
                 }
             )
 
@@ -362,12 +374,34 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Write JSON output to file instead of stdout",
     )
+
+    # v2: quality scoring subcommand
+    subparsers = parser.add_subparsers(dest="subcommand")
+    score_parser = subparsers.add_parser("score", help="Score an existing SKILL.md file")
+    score_parser.add_argument("skill_path", help="Path to SKILL.md file to score")
+    score_parser.add_argument(
+        "--mode",
+        choices=["quick", "default", "deep"],
+        default="default",
+        help="Expected depth mode for scoring thresholds",
+    )
+
     return parser
 
 
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+
+    # v2: Handle quality scoring subcommand
+    if getattr(args, "subcommand", None) == "score":
+        from .quality import score_file
+
+        result = score_file(args.skill_path, mode=args.mode)
+        print(f"Quality Score for: {args.skill_path}")
+        print(result.report())
+        print(f"\n{'PASSED ✅' if result.passed else 'FAILED ❌'}")
+        sys.exit(0 if result.passed else 1)
 
     # Input validation
     if not args.topic.strip():
